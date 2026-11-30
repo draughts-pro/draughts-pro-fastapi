@@ -23,6 +23,11 @@ This is the backend for Draughts Pro, built with FastAPI.
    ```bash
    pip install -r requirements.txt
    ```
+   `requirements.txt` pins the exact versions used in production. To add or
+   change a dependency, edit `requirements.in` and regenerate the lock:
+   ```bash
+   uv pip compile requirements.in --universal --python-version 3.12 -o requirements.txt
+   ```
 
 4. Set up environment variables:
    ```bash
