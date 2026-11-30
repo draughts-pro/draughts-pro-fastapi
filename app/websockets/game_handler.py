@@ -1,3 +1,5 @@
+import asyncio
+
 import socketio
 from app.core.config import settings
 from app.services.room_manager import room_manager
@@ -40,27 +42,69 @@ async def connect(sid, environ):
 
 sid_map = {}
 
-@sio.event
-async def disconnect(sid, reason=None):
-    if sid not in sid_map:
+# Pending forfeits for players who dropped mid-game, keyed by (room_id, player_id)
+forfeit_timers: dict[tuple[str, str], asyncio.Task] = {}
+
+
+def _cancel_forfeit(room_id: str, player_id: str) -> None:
+    task = forfeit_timers.pop((room_id, player_id), None)
+    if task:
+        task.cancel()
+
+
+async def _forfeit_after_grace(room_id: str, player_id: str) -> None:
+    """End the game for a player who has not reconnected within the grace period."""
+    try:
+        await asyncio.sleep(settings.RECONNECT_GRACE_SECONDS)
+    except asyncio.CancelledError:
+        return
+    forfeit_timers.pop((room_id, player_id), None)
+
+    room = room_manager.rooms.get(room_id)
+    if not room or room.status != GameStatus.PLAYING:
+        return
+    player = next((p for p in room.players if p.id == player_id), None)
+    if not player or player.isConnected:
         return
 
-    room_id, player_id = sid_map[sid]
+    winner_color = PieceColor.LIGHT if player.color == PieceColor.DARK else PieceColor.DARK
+    room_manager.end_game(room_id, winner_color)
+    await sio.emit(
+        "gameEnded",
+        {"winner": winner_color.value, "reason": "disconnect"},
+        room=room_id,
+    )
+
+
+@sio.event
+async def disconnect(sid, reason=None):
+    entry = sid_map.pop(sid, None)
+    if not entry:
+        return
+
+    room_id, player_id = entry
+
+    # A client that reconnects gets a new socket; the old one's disconnect can
+    # arrive after the new one has already rejoined. The player is still here.
+    if entry in sid_map.values():
+        return
+
+    room_manager.handle_disconnect(player_id)
 
     room = room_manager.get_room(room_id)
     if room and room.status == GameStatus.PLAYING:
         player = next((p for p in room.players if p.id == player_id), None)
         if player:
-            winner_color = PieceColor.LIGHT if player.color == PieceColor.DARK else PieceColor.DARK
-            room_manager.end_game(room_id, winner_color)
-            await sio.emit(
-                "gameEnded",
-                {"winner": winner_color.value, "reason": "disconnect"},
-                room=room_id
+            # Give the player a chance to reconnect instead of ending the game at once
+            _cancel_forfeit(room_id, player_id)
+            forfeit_timers[(room_id, player_id)] = asyncio.create_task(
+                _forfeit_after_grace(room_id, player_id)
             )
-
-    room_manager.handle_disconnect(player_id)
-    del sid_map[sid]
+            await sio.emit(
+                "playerDisconnected",
+                {"playerId": player_id, "graceSeconds": settings.RECONNECT_GRACE_SECONDS},
+                room=room_id,
+            )
 
 
 @sio.event
@@ -98,6 +142,7 @@ async def joinRoom(sid, data):
 
         await sio.enter_room(sid, request.roomId)
         sid_map[sid] = (request.roomId, request.playerId)
+        _cancel_forfeit(request.roomId, request.playerId)
 
         event_name = "playerReconnected" if any(p.id == request.playerId and p.isConnected for p in room.players) else "playerJoined"
         
@@ -214,6 +259,7 @@ async def gameOver(sid, data):
 async def leaveRoom(sid, data):
     try:
         request = LeaveRoomRequest(**data)
+        _cancel_forfeit(request.roomId, request.playerId)
 
         room = room_manager.get_room(request.roomId)
         if room and room.status == GameStatus.PLAYING:

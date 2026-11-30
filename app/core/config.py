@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     MAX_ROOMS: int = 1000
     ROOM_CLEANUP_INTERVAL_SECONDS: int = 3600
     INACTIVE_ROOM_TIMEOUT_SECONDS: int = 7200
+    # How long a player who drops mid-game has to reconnect before they forfeit
+    RECONNECT_GRACE_SECONDS: int = 30
 
     SENTRY_DSN: Optional[str] = "https://3de78001d6efde50d11fa59d32009fe4@o4508014103232512.ingest.de.sentry.io/4510693152522320"
     SENTRY_TRACES_SAMPLE_RATE: float = 1.0
