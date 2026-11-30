@@ -7,4 +7,4 @@ pydantic>=2.0.0
 pydantic-settings>=2.0.0
 redis>=4.2.0
 python-multipart>=0.0.6
-sentry-sdk[fastapi]>=2.49.0
+sentry-sdk[fastapi]>=2.49.0,<3  # 3.x removed send_default_pii (see app/main.py)
